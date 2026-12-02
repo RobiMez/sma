@@ -58,3 +58,6 @@
     >
   </ToggleGroup.Root>
 </div>
+<p class="text-muted-foreground text-xs">
+  Encrypted like text. Location and camera details are removed in the sender's browser first.
+</p>

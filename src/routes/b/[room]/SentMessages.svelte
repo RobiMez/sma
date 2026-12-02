@@ -238,7 +238,7 @@
       // setting. Unlike the send path this doesn't wipe the box on a hit —
       // that would throw away an edit the sender has been typing.
       if (draft.trim() && !(await fetchProfanityAllowed(room))) {
-        const verdict = await checkProfanity(draft);
+        const verdict = checkProfanity(draft);
         if (verdict.isProfanity) {
           const flagged = verdict.flaggedFor ? ` (${verdict.flaggedFor})` : '';
           editError = `🤬 Profanity${flagged}. This room doesn't allow it.`;

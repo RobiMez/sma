@@ -11,9 +11,9 @@
     audioId: string;
     authorRid: string;
     duration?: number;
-    decryptAudio: (armored: string, authorRid: string) => Promise<Uint8Array | null>;
+    decryptAttachment: (armored: string, authorRid: string) => Promise<Uint8Array | null>;
   }
-  let { audioId, authorRid, duration = 0, decryptAudio }: Props = $props();
+  let { audioId, authorRid, duration = 0, decryptAttachment }: Props = $props();
 
   let objectUrl: string | undefined;
 
@@ -35,7 +35,7 @@
       if (resp.status !== 200) throw new Error(`Fetching audio failed: ${resp.body}`);
 
       const armored = (resp.body.dataURI as string[]).join('');
-      const decrypted = await decryptAudio(armored, authorRid);
+      const decrypted = await decryptAttachment(armored, authorRid);
       if (!decrypted) return null;
 
       // .slice() (not the raw Uint8Array) so its buffer is typed as a plain

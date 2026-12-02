@@ -54,3 +54,11 @@
     >
   </ToggleGroup.Root>
 </div>
+<!-- How it works, because "filter" alone invites the assumption that someone
+     reads the messages to filter them. Nobody does: it never leaves the
+     sender's browser, and it used to (vector.profanity.dev). -->
+<p class="text-muted-foreground text-xs">
+  Checks what senders type against a word list, in their own browser, before it's encrypted.
+  Nothing is sent anywhere to be checked. It's a courtesy rather than a lock: a modified browser
+  can skip it, and it doesn't check images or voice notes.
+</p>

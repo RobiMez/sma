@@ -1,45 +1,80 @@
 <script module lang="ts">
   import { apiUrl } from '$lib/api';
+  import { isArmoredMessage, sniffImageMime } from '$lib/utils/imageAttachment';
 
-  // One fetch per image for the whole page. The inbox row and the save-as-image
-  // dialog both draw the same picture, and before this each kicked off its own
-  // /api/images request for the full data URI. Only ever written from an
-  // effect, which never runs during SSR, so this map cannot carry anything
-  // between two server requests.
-  const cache = new Map<string, Promise<string | null>>();
+  type Decrypt = (armored: string, authorRid: string) => Promise<Uint8Array | null>;
 
-  async function fetchImage(id: string): Promise<string | null> {
+  type Loaded =
+    | { ok: true; src: string; mime: string }
+    // `unverified`: it decrypted to something we won't draw, or its signature
+    // didn't match the claimed sender. Same spoof rule text and voice follow.
+    | { ok: false; reason: 'unavailable' | 'unverified' };
+
+  // One fetch (and one decrypt) per image for the whole page. The inbox row
+  // and the save-as-image dialog both draw the same picture. Only ever written
+  // from an effect, which never runs during SSR, so this map cannot carry
+  // anything between two server requests. The blob URLs it holds live as long
+  // as the page, the same lifetime the data URIs it used to hold had.
+  const cache = new Map<string, Promise<Loaded>>();
+
+  async function fetchImage(id: string, authorRid: string, decrypt?: Decrypt): Promise<Loaded> {
     try {
       const response = await fetch(apiUrl(`/api/images?id=${encodeURIComponent(id)}`));
       const resp = await response.json();
       // Every response here is `{ status, body }`, never `{ error, message }`.
       if (resp.status !== 200) {
         console.error('Failed to fetch image:', resp.body);
-        return null;
+        return { ok: false, reason: 'unavailable' };
       }
-      const src = (resp.body?.dataURI ?? []).join('');
-      // Images are not encrypted and a modified client can store any string
-      // here. An http(s) URL would make the room owner's browser fetch it,
+      const stored = (resp.body?.dataURI ?? []).join('');
+
+      if (isArmoredMessage(stored)) {
+        if (!decrypt) return { ok: false, reason: 'unavailable' };
+        const bytes = await decrypt(stored, authorRid);
+        if (!bytes) return { ok: false, reason: 'unverified' };
+        // Typed from the bytes, never from a label the sender chose, and
+        // raster only: a blob URL of an SVG or HTML page would open in this
+        // origin, with the room's private key sitting in localStorage.
+        const mime = sniffImageMime(bytes);
+        if (!mime) {
+          console.error('Refusing decrypted image that is not a raster format');
+          return { ok: false, reason: 'unverified' };
+        }
+        return {
+          ok: true,
+          src: URL.createObjectURL(new Blob([bytes.slice()], { type: mime })),
+          mime
+        };
+      }
+
+      // Sent before images were encrypted: a plain data URI, unsigned, so
+      // there's nothing to verify. A modified client could store any string
+      // here, and an http(s) URL would make the room owner's browser fetch it,
       // handing their IP to whoever sent it, so only inline image data is drawn.
-      if (!src.startsWith('data:image/')) {
+      if (!stored.startsWith('data:image/')) {
         console.error('Refusing image that is not an inline data URI');
-        return null;
+        return { ok: false, reason: 'unavailable' };
       }
-      return src;
+      return { ok: true, src: stored, mime: stored.slice(5, stored.indexOf(';')).toLowerCase() };
     } catch (error) {
       console.error('Failed to fetch image:', error);
-      return null;
+      return { ok: false, reason: 'unavailable' };
     }
   }
 
-  function loadImage(id: string): Promise<string | null> {
-    let pending = cache.get(id);
+  function loadImage(id: string, authorRid: string, decrypt?: Decrypt): Promise<Loaded> {
+    // Keyed on the claimed author too, not the id alone. A verified result
+    // is only true for the sender it was verified against: two messages
+    // pointing at one Image doc (which only a database writer could arrange)
+    // would otherwise let the second borrow the first one's signature check.
+    const key = `${id}:${authorRid}`;
+    let pending = cache.get(key);
     if (!pending) {
-      pending = fetchImage(id);
-      cache.set(id, pending);
+      pending = fetchImage(id, authorRid, decrypt);
+      cache.set(key, pending);
       // A failure is not remembered, so the next mount gets a fresh try.
-      pending.then((src) => {
-        if (src === null) cache.delete(id);
+      pending.then((loaded) => {
+        if (!loaded.ok) cache.delete(key);
       });
     }
     return pending;
@@ -56,10 +91,6 @@
     'image/gif': 'gif',
     'image/avif': 'avif'
   };
-
-  function mimeOf(src: string): string {
-    return src.slice(5, src.indexOf(';')).toLowerCase();
-  }
 </script>
 
 <script lang="ts">
@@ -71,32 +102,41 @@
 
   interface Props {
     imageId: string;
+    /** The rid that claims to have sent it; the signature must match its key. */
+    authorRid: string;
+    /** The inbox's shared decrypt-and-verify, the one voice notes use. */
+    decryptAttachment?: Decrypt;
     /** Tap to open the full view. Off inside the save-as-image capture. */
     interactive?: boolean;
   }
 
-  let { imageId, interactive = true }: Props = $props();
+  let { imageId, authorRid, decryptAttachment, interactive = true }: Props = $props();
 
   let src = $state<string | null>(null);
-  let failed = $state(false);
+  let mime = $state('');
+  let failed = $state<'unavailable' | 'unverified' | null>(null);
   let saveState = $state<'idle' | 'error'>('idle');
 
   $effect(() => {
     const id = imageId;
     let live = true;
     src = null;
-    failed = false;
-    loadImage(id).then((loaded) => {
+    failed = null;
+    loadImage(id, authorRid, decryptAttachment).then((loaded) => {
       if (!live) return;
-      src = loaded;
-      failed = loaded === null;
+      if (loaded.ok) {
+        src = loaded.src;
+        mime = loaded.mime;
+      } else {
+        failed = loaded.reason;
+      }
     });
     return () => {
       live = false;
     };
   });
 
-  const ext = $derived(src ? SAVEABLE[mimeOf(src)] : undefined);
+  const ext = $derived(src ? SAVEABLE[mime] : undefined);
 
   // A Blob URL, not the data URI itself: Android Chrome quietly refuses to
   // download a data: link once it runs to a few megabytes, which a phone photo
@@ -165,7 +205,9 @@
 {:else if failed}
   <div class="bg-background text-muted-foreground flex w-full items-center gap-2 p-3 text-sm">
     <ImageBroken size={18} />
-    This image could not be loaded.
+    {failed === 'unverified'
+      ? "This image's signature didn't match its sender, so it isn't shown."
+      : 'This image could not be loaded.'}
   </div>
 {:else}
   <!-- data-image-pending is what the save-as-image capture waits on. Without

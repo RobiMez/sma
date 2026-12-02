@@ -20,7 +20,7 @@
   import VoiceMessage from './VoiceMessage.svelte';
   interface Props {
     msg: any;
-    decryptAudio?: (armored: string, authorRid: string) => Promise<Uint8Array | null>;
+    decryptAttachment?: (armored: string, authorRid: string) => Promise<Uint8Array | null>;
     /** Encrypt + post a reply scoped to this message; see /li/[room]/+page.svelte. */
     sendReply?: (
       messageId: string,
@@ -29,7 +29,7 @@
     ) => Promise<{ ok: boolean; error?: string }>;
   }
 
-  let { msg, decryptAudio, sendReply }: Props = $props();
+  let { msg, decryptAttachment, sendReply }: Props = $props();
 
   let showExactTime = $state(false);
   let now = $state(new Date());
@@ -266,7 +266,7 @@
       <div class="flex w-full min-w-0 flex-col gap-2">
         {#if hasImage}
           <div class={imageOnly ? '' : 'mb-1'}>
-            <MessageImage imageId={msg.image.id} />
+            <MessageImage imageId={msg.image.id} authorRid={msg.r} {decryptAttachment} />
           </div>
         {/if}
         {#if msg.msg}
@@ -278,12 +278,12 @@
             onWordClick={toggleWordRedaction}
           />
         {/if}
-        {#if msg.audio?.id && decryptAudio}
+        {#if msg.audio?.id && decryptAttachment}
           <VoiceMessage
             audioId={msg.audio.id}
             authorRid={msg.r}
             duration={msg.audio.duration}
-            {decryptAudio}
+            {decryptAttachment}
           />
         {/if}
       </div>
@@ -452,7 +452,12 @@
             <div class="flex w-full min-w-0 flex-col gap-2">
               {#if hasImage}
                 <div class={msg.msg ? 'mb-1' : ''}>
-                  <MessageImage imageId={msg.image.id} interactive={false} />
+                  <MessageImage
+                    imageId={msg.image.id}
+                    authorRid={msg.r}
+                    {decryptAttachment}
+                    interactive={false}
+                  />
                 </div>
               {/if}
               {#if msg.msg}

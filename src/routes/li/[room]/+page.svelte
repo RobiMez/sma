@@ -92,12 +92,13 @@
     }
   };
 
-  // Voice messages are decrypted lazily (see VoiceMessage.svelte), only once
-  // the recipient taps play, not during every poll like text — so this is
-  // exposed as a callback rather than folded into `unpack()`. It reuses the
-  // same cached private key and author-key cache text decryption uses, and
-  // applies the identical "no signature / wrong signer = spoof" rule.
-  const decryptAudio = async (
+  // Attachments (voice notes, and images since they were encrypted too) are
+  // decrypted lazily: a clip when the recipient taps play, an image when its
+  // card mounts, never during every poll like text. So this is exposed as a
+  // callback rather than folded into `unpack()`. It reuses the same cached
+  // private key and author-key cache text decryption uses, and applies the
+  // identical "no signature / wrong signer = spoof" rule.
+  const decryptAttachment = async (
     armoredCiphertext: string,
     claimedAuthorRid: string
   ): Promise<Uint8Array | null> => {
@@ -127,7 +128,7 @@
 
       return decrypted as Uint8Array;
     } catch (e) {
-      console.error('Failed to decrypt/verify voice message', e);
+      console.error('Failed to decrypt/verify attachment', e);
       return null;
     }
   };
@@ -182,7 +183,7 @@
 
   /**
    * Reply to one specific message. Threaded down to Message.svelte as a
-   * callback for the same reason decryptAudio is: the keys, the author-key
+   * callback for the same reason decryptAttachment is: the keys, the author-key
    * cache and the message cache all live up here, and the leaf component has
    * no business rebuilding any of them.
    */
@@ -547,7 +548,7 @@
     <div class="flex w-full flex-col py-4">
       {#if unlocked}
         {#each [...decryptedMessages].reverse() as msg (msg.id)}
-          <Message {msg} {decryptAudio} {sendReply} />
+          <Message {msg} {decryptAttachment} {sendReply} />
         {/each}
 
         {#if !decryptedMessages.length}

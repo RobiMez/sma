@@ -52,3 +52,6 @@
     >
   </ToggleGroup.Root>
 </div>
+<p class="text-muted-foreground text-xs">
+  Encrypted like text. Voice effects change how someone sounds, not who they are.
+</p>

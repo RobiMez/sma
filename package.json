@@ -59,6 +59,7 @@
     "dotenv": "^16.6.1",
     "modern-screenshot": "^4.7.0",
     "mongoose": "^8.24.3",
+    "obscenity": "0.4.6",
     "openpgp": "^5.11.3",
     "phosphor-svelte": "^2.0.1",
     "postcss": "^8.5.26",

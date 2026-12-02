@@ -10,6 +10,7 @@
   import { PUBLIC_PGP_PASSPHRASE } from '$env/static/public';
 
   import ImageSquare from 'phosphor-svelte/lib/ImagesSquare';
+  import LockKey from 'phosphor-svelte/lib/LockKey';
   import Spinner from 'phosphor-svelte/lib/Spinner';
   import ImageThumbnail from '../../li/[room]/Message/ImageThumbnail.svelte';
   import Textarea from '$lib/components/ui/textarea/textarea.svelte';
@@ -18,11 +19,13 @@
 
   import { breakString } from '$lib/utils/utils';
   import { getAllFromLS, getLoadedPairFromLS } from '$lib/utils/localStorage';
+  import { checkProfanity, fetchProfanityAllowed } from '$lib/utils/profanity';
   import {
-    checkProfanity as runProfanityCheck,
-    fetchProfanityAllowed,
-    type IVectorResponse
-  } from '$lib/utils/profanity';
+    ImageTooLargeError,
+    MAX_SOURCE_MB,
+    prepareImage,
+    type PreparedImage
+  } from '$lib/utils/imageAttachment';
   import { apiUrl, wsUrl } from '$lib/api';
   import { X } from 'phosphor-svelte';
   import { Button } from '$lib/components/ui/button';
@@ -39,12 +42,16 @@
   let params = page.params.room ?? '';
 
   let sending = $state(false);
-  let checkingProfanity = $state(false);
 
   let message = $state('');
   let roomTitle = $state('');
   let loadingRoom = $state(true);
-  let imageBase64: string[] = $state([]);
+  // The attachment, already redrawn and stripped of metadata (see
+  // imageAttachment.ts). Encrypted only at send time, alongside the text.
+  let image: PreparedImage | null = $state(null);
+  // Blob URL for the thumbnail. Owned here, revoked whenever it's replaced.
+  let imagePreview = $state('');
+  let preparingImage = $state(false);
   let imageError = $state('');
   let voiceBlob: Blob | null = $state(null);
   let voiceDurationSec = $state(0);
@@ -73,28 +80,15 @@
   let showAttachRow = $derived(
     !roomPaused &&
       !roomDeleted &&
-      (imageBase64.length > 0 || !!imageError || imagesAllowed || voiceAllowed)
+      (!!image || !!imageError || imagesAllowed || voiceAllowed)
   );
   let voiceRecorder: VoiceRecorder | undefined = $state();
   let sentMessages: SentMessages | undefined = $state();
-  let profanityCheckResponse: IVectorResponse | undefined = $state();
   let profaneBlock = $state(false);
 
   // A voice note or image is a complete message on its own — text isn't
   // mandatory just because it used to be the only content type.
-  let hasContent = $derived(message.trim().length > 0 || imageBase64.length > 0 || !!voiceBlob);
-
-  // Thin wrapper over the shared check (also used when editing a sent
-  // message) that drives this page's "Checking" indicator.
-  const checkProfanity = async (message: string) => {
-    checkingProfanity = true;
-    try {
-      profanityCheckResponse = await runProfanityCheck(message);
-      return profanityCheckResponse.isProfanity;
-    } finally {
-      checkingProfanity = false;
-    }
-  };
+  let hasContent = $derived(message.trim().length > 0 || !!image || !!voiceBlob);
 
   let sendError = $state('');
 
@@ -153,11 +147,10 @@
     if (message.trim()) {
       profanityAllowed = await fetchProfanityAllowed(params);
     }
-    let profane = false;
-
-    if (!profanityAllowed && message.trim()) {
-      profane = await checkProfanity(message);
-    }
+    // Runs in this browser against a word list. It used to send the text to
+    // vector.profanity.dev first, which is to say in plaintext, to a third
+    // party, before it was encrypted.
+    const profane = !profanityAllowed && !!message.trim() && checkProfanity(message).isProfanity;
     if (profane) {
       profaneBlock = true;
       message = '';
@@ -174,10 +167,21 @@
       signingKeys: privateKey
     });
 
-    // Voice notes get the same encrypt-and-sign treatment as the text, not
-    // the plain/unsigned handling images get today — voice is far more
-    // identifying, so it gets real E2E confidentiality and the inbox's
-    // signature check (see /li/[room]) instead of a bare upload.
+    // Attachments get the same encrypt-and-sign treatment as the text, so the
+    // inbox can apply the same signature check (see /li/[room]) and the
+    // server stores nothing it can read. Images used to go up as a plain data
+    // URI, readable by anyone holding the share link, since GET /api/pgp is
+    // public and hands out the image ids.
+    let imageChunks: string[] = [];
+    if (image) {
+      const encryptedImage = await openpgp.encrypt({
+        message: await openpgp.createMessage({ binary: image.bytes }),
+        encryptionKeys,
+        signingKeys: privateKey
+      });
+      imageChunks = breakString(encryptedImage, 1000);
+    }
+
     let audioData: { dataURI: string[]; duration: number } | undefined;
     if (voiceBlob) {
       const voiceBytes = new Uint8Array(await voiceBlob.arrayBuffer());
@@ -196,9 +200,12 @@
       },
       body: JSON.stringify({
         message: cleartextMessage,
+        // No blurhash any more: it was the same hardcoded string for every
+        // image, nothing ever rendered it, and a real one would be a readable
+        // thumbnail of a picture that's otherwise encrypted.
         imageData: {
-          dataURI: imageBase64,
-          blurhash: 'LEHLk~WB2yk8pyo0adR*.7kCMdnj',
+          dataURI: imageChunks,
+          blurhash: '',
           nsfw: false
         },
         audioData,
@@ -231,8 +238,7 @@
       throw new Error(`Send failed: ${JSON.stringify(resp.body)}`);
     }
     message = '';
-    imageBase64 = [];
-    imageError = '';
+    clearImage();
     voiceRecorder?.reset();
     // Pull the new message into the sender's own history right away rather
     // than making them reload to see (and edit) what they just sent.
@@ -268,28 +274,47 @@
     disableSend = false;
   };
 
-  // Stays under the server's MAX_IMAGE_CHARS (3M base64 chars ≈ 2.25MB of
-  // bytes), so anything accepted here also survives PATCH /api/pgp.
-  const MAX_IMAGE_MB = 2;
+  function clearImage() {
+    if (imagePreview) URL.revokeObjectURL(imagePreview);
+    image = null;
+    imagePreview = '';
+    imageError = '';
+  }
 
-  // Generate the base64 and load the preview. Shared by the file picker and
-  // the clipboard paste path — both end up holding a File and want the same
-  // size cap and chunking.
-  function loadImageFile(file: File) {
-    if (file.size / (1024 * 1024) > MAX_IMAGE_MB) {
-      imageError = `That image is too large (${MAX_IMAGE_MB}MB max).`;
+  // Redraw the picture (dropping its metadata) and load the preview. Shared by
+  // the file picker and the clipboard paste path. The source cap is generous
+  // because the redraw scales it down; what reaches the server is bounded by
+  // MAX_IMAGE_BYTES inside prepareImage, under the server's own limit.
+  // Bumped per pick, so a slow redraw of an earlier pick can't land on top of
+  // a later one.
+  let imageLoadSeq = 0;
+
+  async function loadImageFile(file: File) {
+    clearImage();
+    const seq = ++imageLoadSeq;
+    if (file.size / (1024 * 1024) > MAX_SOURCE_MB) {
+      imageError = `That image is too large (${MAX_SOURCE_MB}MB max).`;
       return;
     }
-    imageError = '';
 
-    const reader = new FileReader();
-    reader.onload = function (e) {
-      let imageBase64Str = (e.target?.result ?? '') as string;
-      imageBase64 = breakString(imageBase64Str, 1000);
-    };
-
-    // Read the selected file as a data URL
-    reader.readAsDataURL(file);
+    preparingImage = true;
+    try {
+      const prepared = await prepareImage(file);
+      if (seq !== imageLoadSeq) return;
+      image = prepared;
+      imagePreview = URL.createObjectURL(
+        new Blob([prepared.bytes.slice()], { type: prepared.mime })
+      );
+    } catch (e) {
+      if (seq !== imageLoadSeq) return;
+      console.error('Failed to prepare image', e);
+      imageError =
+        e instanceof ImageTooLargeError
+          ? 'That image is too detailed to send, even scaled down. Try a smaller one.'
+          : "That image couldn't be read. Try a JPEG or PNG.";
+    } finally {
+      if (seq === imageLoadSeq) preparingImage = false;
+    }
   }
 
   function handleFileInput(event: Event) {
@@ -465,6 +490,7 @@
   onDestroy(() => {
     pageDestroyed = true;
     settingsWs?.close();
+    if (imagePreview) URL.revokeObjectURL(imagePreview);
   });
 </script>
 
@@ -564,21 +590,12 @@
 				{!hasContent || sending ? 'cursor-not-allowed' : ' bg-primary text-primary-foreground'}"
         disabled={!hasContent ||
           sending ||
-          checkingProfanity ||
+          preparingImage ||
           voiceRendering ||
           roomPaused ||
           roomDeleted}
         onclick={signMessage}
       >
-        {#if checkingProfanity}
-          <span
-            in:fly={{ y: 4 }}
-            out:fly={{ y: -4 }}
-            class="bg-primary text-primary-foreground absolute -top-6 left-0 w-full"
-          >
-            Checking
-          </span>
-        {/if}
         {#if profaneBlock}
           <span
             in:fly={{ y: 4 }}
@@ -613,16 +630,22 @@
       class="border-border flex h-full w-full flex-row flex-wrap items-start border-t"
       class:hidden={!showAttachRow}
     >
-      {#if imageBase64.length}
-        <ImageThumbnail imageBase64={imageBase64.join('')} variant="md" />
-        <Button
-          onclick={() => {
-            imageBase64 = [];
-            imageError = '';
-          }}
-        >
-          <X /> <span> Clear image </span>
-        </Button>
+      {#if image}
+        <ImageThumbnail src={imagePreview} variant="md" />
+        <span class="flex flex-col items-start gap-2 px-4 py-3">
+          <Button onclick={clearImage}>
+            <X /> <span> Clear image </span>
+          </Button>
+          <!-- Said here, at the moment it applies, because it's the thing a
+               sender attaching a phone photo would actually worry about. -->
+          <span class="text-muted-foreground max-w-56 text-xs">
+            Location and camera details were removed. The image is encrypted when you send.
+          </span>
+        </span>
+      {:else if preparingImage}
+        <span class="text-muted-foreground flex items-center gap-2 px-4 py-3 text-sm">
+          <Spinner class="size-4 animate-spin" /> Preparing image
+        </span>
       {:else if imagesAllowed}
         <span class="border-border hover:bg-secondary border-r transition-colors">
           <label for="image-input" class="flex cursor-pointer items-center gap-2 px-4 py-3">
@@ -653,6 +676,24 @@
         />
       {/if}
     </span>
+
+    {#if !roomPaused && !roomDeleted}
+      <!-- What this page can promise, said once and quietly. Every content
+           type is covered now: images and the profanity filter were the two
+           exceptions, and both were closed rather than disclaimed. What still
+           isn't encrypted is timing: anyone with the link can see when
+           messages arrive. -->
+      <p
+        class="border-border text-muted-foreground flex w-full items-start gap-2 border-t px-4 py-3 text-xs"
+      >
+        <LockKey size={14} weight="duotone" class="mt-px shrink-0" />
+        <span>
+          Text, images and voice notes are encrypted in this browser before they're sent. Only you
+          and the room owner can open them. Profanity checks happen in this browser too, so nothing
+          you type is sent anywhere to be checked.
+        </span>
+      </p>
+    {/if}
 
     <!-- Only this browser can read this list: it's decrypted with the loaded
          identity's private key, which never leaves it. -->

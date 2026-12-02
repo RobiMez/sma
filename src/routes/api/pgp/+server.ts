@@ -19,7 +19,8 @@ interface Listener {
 const RID_PATTERN = /^[\w-]{8,64}$/;
 // Armored+signed ciphertext of a 1000-char message is ~3KB; 16KB is generous.
 const MAX_MESSAGE_CHARS = 16_384;
-// Client caps image files at 1.5MB; base64 + chunking overhead lands under this.
+// Images arrive as armored PGP ciphertext (older ones as a plain data URI). The
+// client re-encodes to at most 2MB, which armors to about 2.75M characters.
 const MAX_IMAGE_CHARS = 3_000_000;
 // Client caps recordings at 30s; the "deep" preset slows playback (and so
 // stretches duration) to ~38s of 16kHz mono WAV (~1.2MB) before PGP armor
