@@ -100,7 +100,8 @@
   // identical "no signature / wrong signer = spoof" rule.
   const decryptAttachment = async (
     armoredCiphertext: string,
-    claimedAuthorRid: string
+    claimedAuthorRid: string,
+    allowUnsigned = false
   ): Promise<Uint8Array | null> => {
     try {
       const privateKey = await getPrivateKey();
@@ -119,7 +120,11 @@
         config: { allowInsecureDecryptionWithSigningKeys: true }
       });
 
-      if (!signatures || signatures.length === 0) return null;
+      // Images from before ecryption existed were encrypted by the server 
+      // (which can't sign them as they were not signed to begin with)
+      if (!signatures || signatures.length === 0) {
+        return allowUnsigned ? (decrypted as Uint8Array) : null;
+      }
       try {
         await signatures[0].verified;
       } catch {

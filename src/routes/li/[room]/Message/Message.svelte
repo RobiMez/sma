@@ -20,7 +20,7 @@
   import VoiceMessage from './VoiceMessage.svelte';
   interface Props {
     msg: any;
-    decryptAttachment?: (armored: string, authorRid: string) => Promise<Uint8Array | null>;
+    decryptAttachment?: (armored: string, authorRid: string, allowUnsigned?: boolean) => Promise<Uint8Array | null>;
     /** Encrypt + post a reply scoped to this message; see /li/[room]/+page.svelte. */
     sendReply?: (
       messageId: string,

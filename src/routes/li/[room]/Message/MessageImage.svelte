@@ -2,7 +2,7 @@
   import { apiUrl } from '$lib/api';
   import { isArmoredMessage, sniffImageMime } from '$lib/utils/imageAttachment';
 
-  type Decrypt = (armored: string, authorRid: string) => Promise<Uint8Array | null>;
+    type Decrypt = (armored: string, authorRid: string, allowUnsigned?: boolean) => Promise<Uint8Array | null>;
 
   type Loaded =
     | { ok: true; src: string; mime: string }
@@ -30,7 +30,7 @@
 
       if (isArmoredMessage(stored)) {
         if (!decrypt) return { ok: false, reason: 'unavailable' };
-        const bytes = await decrypt(stored, authorRid);
+                const bytes = await decrypt(stored, authorRid, resp.body.legacy === true);
         if (!bytes) return { ok: false, reason: 'unverified' };
         // Typed from the bytes, never from a label the sender chose, and
         // raster only: a blob URL of an SVG or HTML page would open in this
