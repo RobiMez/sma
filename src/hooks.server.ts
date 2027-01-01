@@ -1,9 +1,16 @@
 import { dbConnect } from '$lib/db';
+import { API_BASE } from '$lib/api';
 import { json, type Handle } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { RateLimiter } from '$lib/server/rateLimit';
 
-dbConnect();
+// PUBLIC_API_BASE set means this build is only a frontend: its pages call the
+// box. The /api routes still ship inside it, but there is one backend and one
+// database and this isn't it, so a frontend answers no API request and doesn't
+// connect. The box and dev leave the variable empty.
+const FRONTEND_ONLY = API_BASE !== '';
+
+if (!FRONTEND_ONLY) dbConnect();
 
 const limiter = new RateLimiter();
 const MINUTE = 60_000;
@@ -85,6 +92,9 @@ function ruleFor(method: string, pathname: string): Rule | null {
 
 export const handle: Handle = async ({ event, resolve }) => {
   const isApi = event.url.pathname.startsWith('/api/');
+  if (isApi && FRONTEND_ONLY) {
+    return json({ status: 404, body: `The API is at ${API_BASE}` }, { status: 404 });
+  }
   const cors = isApi ? allowedOrigin(event.request.headers.get('origin')) : null;
 
   // CORS preflight — answer before rate limiting or route logic.
