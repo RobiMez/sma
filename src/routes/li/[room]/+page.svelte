@@ -98,19 +98,34 @@
   // callback rather than folded into `unpack()`. It reuses the same cached
   // private key and author-key cache text decryption uses, and applies the
   // identical "no signature / wrong signer = spoof" rule.
+  //
+  // `unsigned` drops that rule, and is only for an image the server marked as
+  // converted from the days before images were signed. Never pass it for
+  // anything a sender can influence.
   const decryptAttachment = async (
     armoredCiphertext: string,
-    claimedAuthorRid: string
+    claimedAuthorRid: string,
+    { unsigned = false }: { unsigned?: boolean } = {}
   ): Promise<Uint8Array | null> => {
     try {
       const privateKey = await getPrivateKey();
       if (!privateKey) return null;
 
+      const readMsg = await openpgp.readMessage({ armoredMessage: armoredCiphertext });
+      if (unsigned) {
+        const { data } = await openpgp.decrypt({
+          message: readMsg,
+          decryptionKeys: privateKey,
+          format: 'binary',
+          config: { allowInsecureDecryptionWithSigningKeys: true }
+        });
+        return data as Uint8Array;
+      }
+
       const authorPbKeyArmored = await fetchAuthorPublicKey(claimedAuthorRid);
       if (!authorPbKeyArmored) return null;
       const authorPublicKey = await openpgp.readKey({ armoredKey: authorPbKeyArmored });
 
-      const readMsg = await openpgp.readMessage({ armoredMessage: armoredCiphertext });
       const { data: decrypted, signatures } = await openpgp.decrypt({
         message: readMsg,
         decryptionKeys: privateKey,

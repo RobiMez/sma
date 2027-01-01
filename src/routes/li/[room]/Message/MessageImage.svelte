@@ -2,7 +2,11 @@
   import { apiUrl } from '$lib/api';
   import { isArmoredMessage, sniffImageMime } from '$lib/utils/imageAttachment';
 
-  type Decrypt = (armored: string, authorRid: string) => Promise<Uint8Array | null>;
+  type Decrypt = (
+    armored: string,
+    authorRid: string,
+    opts?: { unsigned?: boolean }
+  ) => Promise<Uint8Array | null>;
 
   type Loaded =
     | { ok: true; src: string; mime: string }
@@ -30,7 +34,9 @@
 
       if (isArmoredMessage(stored)) {
         if (!decrypt) return { ok: false, reason: 'unavailable' };
-        const bytes = await decrypt(stored, authorRid);
+        // An image from before they were signed, encrypted since by the server.
+        // There is no signature to check, same as the plain ones below.
+        const bytes = await decrypt(stored, authorRid, { unsigned: !!resp.body.convertedAt });
         if (!bytes) return { ok: false, reason: 'unverified' };
         // Typed from the bytes, never from a label the sender chose, and
         // raster only: a blob URL of an SVG or HTML page would open in this
