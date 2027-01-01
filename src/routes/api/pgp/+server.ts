@@ -9,6 +9,7 @@ import { checkSendGate, checkRoomRate } from '$lib/server/roomLimits';
 import { notifyRoom } from '$lib/server/wsRegistry.js';
 import { verifySignedAction } from '$lib/server/signedAction';
 import { deletionUpdate, isDeleted } from '$lib/server/identityDelete';
+import { isArmoredMessage } from '$lib/utils/imageAttachment';
 
 interface Listener {
   pbKey: string;
@@ -251,6 +252,10 @@ export async function PATCH({ request }) {
     dataURI.reduce((len: number, chunk) => len + (chunk as string).length, 0) > MAX_IMAGE_CHARS
   ) {
     return json({ status: 400, body: 'Invalid image' });
+  }
+  // The sender's browser strips metadata and encrypts before uploading
+  if (dataURI.length > 0 && !isArmoredMessage(dataURI.join(''))) {
+    return json({ status: 400, body: 'Images must be encrypted' });
   }
   const sanitizedImage = {
     dataURI: dataURI as string[],
